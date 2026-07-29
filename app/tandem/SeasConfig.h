@@ -119,6 +119,7 @@ struct Config {
     std::optional<OutputConfig> moment_rate_output;
     std::optional<GfCheckpointConfig> gf_checkpoint_config;
     TsCheckpointConfig ts_checkpoint_config;
+    long partitionFaultWeight;
 };
 
 void setConfigSchema(TableSchema<Config>& schema,

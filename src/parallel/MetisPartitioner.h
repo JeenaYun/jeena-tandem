@@ -15,7 +15,8 @@ public:
     static constexpr int METIS_RANDOM_SEED = 42;
 
     static std::vector<idx_t> partition(DistributedCSR<idx_t>& csr, idx_t ncommonnodes,
-                                        real_t imbalanceTol = 1.05, MPI_Comm comm = MPI_COMM_WORLD);
+                                        real_t imbalanceTol = 1.05, MPI_Comm comm = MPI_COMM_WORLD,
+                                        std::vector<idx_t>* elementWeights = nullptr);
 };
 
 } // namespace tndm

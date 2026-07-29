@@ -5,12 +5,77 @@
 
 namespace tndm {
 
-template <std::size_t D> void GlobalSimplexMesh<D>::repartition() {
+template <std::size_t D> void GlobalSimplexMesh<D>::repartition(long faultPartitionElementWeight) {
+    if (faultPartitionElementWeight < 1 ||
+        static_cast<unsigned long>(faultPartitionElementWeight) >
+            static_cast<unsigned long>(std::numeric_limits<idx_t>::max())) {
+        throw std::invalid_argument("Fault partition weight is outside the valid METIS range.");
+    }
+
     auto distCSR = distributedCSR<idx_t>();
-    auto partition = MetisPartitioner::partition(distCSR, D, 1.05, comm);
+    std::vector<idx_t> elementWeights;
+    std::vector<idx_t>* weights = nullptr;
+    if (faultPartitionElementWeight > 1) {
+        elementWeights = faultPartitionWeights(faultPartitionElementWeight);
+        weights = &elementWeights;
+    }
+    auto partition = MetisPartitioner::partition(distCSR, D, 1.05, comm, weights);
 
     doPartition(partition);
     isPartitionedByHash = false;
+}
+
+template <std::size_t D>
+std::vector<idx_t> GlobalSimplexMesh<D>::faultPartitionWeights(long faultWeight) const {
+    auto weights = std::vector<idx_t>(numElements(), 1);
+    if constexpr (D > 1) {
+        auto const& boundaryMesh = std::get<D - 1u>(boundaryMeshes);
+        if (!boundaryMesh || !boundaryMesh->elementData) {
+            return weights;
+        }
+
+        auto const* boundaryData =
+            dynamic_cast<BoundaryData const*>(boundaryMesh->elementData.get());
+        if (!boundaryData) {
+            return weights;
+        }
+
+        auto const& boundaryConditions = boundaryData->getBoundaryConditions();
+        assert(boundaryConditions.size() == boundaryMesh->elems_.size());
+        std::vector<Simplex<D - 1u>> localFaultFaces;
+        for (std::size_t face = 0; face < boundaryConditions.size(); ++face) {
+            if (boundaryConditions[face] == BC::Fault) {
+                localFaultFaces.emplace_back(boundaryMesh->elems_[face]);
+            }
+        }
+
+        int procs;
+        MPI_Comm_size(comm, &procs);
+        int localCount = static_cast<int>(localFaultFaces.size());
+        std::vector<int> counts(procs);
+        MPI_Allgather(&localCount, 1, MPI_INT, counts.data(), 1, MPI_INT, comm);
+
+        std::vector<int> offsets(procs, 0);
+        for (int rank = 1; rank < procs; ++rank) {
+            offsets[rank] = offsets[rank - 1] + counts[rank - 1];
+        }
+        std::vector<Simplex<D - 1u>> faultFaces(offsets.back() + counts.back());
+        mpi_array_type<uint64_t> mpiFacet(D);
+        MPI_Allgatherv(localFaultFaces.data(), localCount, mpiFacet.get(), faultFaces.data(),
+                       counts.data(), offsets.data(), mpiFacet.get(), comm);
+
+        auto faultFaceSet = std::unordered_set<Simplex<D - 1u>, SimplexHash<D - 1u>>(
+            faultFaces.begin(), faultFaces.end());
+        for (std::size_t element = 0; element < elems_.size(); ++element) {
+            for (auto const& face : elems_[element].template downward<D - 1u>()) {
+                if (faultFaceSet.find(face) != faultFaceSet.end()) {
+                    weights[element] = static_cast<idx_t>(faultWeight);
+                    break;
+                }
+            }
+        }
+    }
+    return weights;
 }
 
 template <std::size_t D> void GlobalSimplexMesh<D>::repartitionByHash() {

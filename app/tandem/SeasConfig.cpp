@@ -176,6 +176,11 @@ void setConfigSchema(TableSchema<Config>& schema,
         .default_value(1.0)
         .help("CFL tuning parameter (typically <= 1.0).");
 
+    schema.add_value("partitionFaultWeight", &Config::partitionFaultWeight)
+        .validator([](auto&& x) { return x >= 1; })
+        .default_value(1)
+        .help("Partitioning weight assigned to elements adjacent to a fault.");
+
     schema.add_value("mode", &Config::mode)
         .converter([](std::string_view value) {
             if (iEquals(value, "QuasiDynamic") || iEquals(value, "QD")) {

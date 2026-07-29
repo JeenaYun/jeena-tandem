@@ -5,7 +5,8 @@
 namespace tndm {
 
 std::vector<idx_t> MetisPartitioner::partition(DistributedCSR<idx_t>& csr, idx_t ncommonnodes,
-                                               real_t imbalanceTol, MPI_Comm comm) {
+                                               real_t imbalanceTol, MPI_Comm comm,
+                                               std::vector<idx_t>* elementWeights) {
     int rank, procs;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &procs);
@@ -15,8 +16,8 @@ std::vector<idx_t> MetisPartitioner::partition(DistributedCSR<idx_t>& csr, idx_t
     idx_t* elmdist = csr.dist.data();
     idx_t* eptr = csr.rowPtr.data();
     idx_t* eind = csr.colInd.data();
-    idx_t* elmwgt = nullptr;
-    idx_t wgtflag = 0;
+    idx_t* elmwgt = elementWeights ? elementWeights->data() : nullptr;
+    idx_t wgtflag = elementWeights ? 2 : 0;
     idx_t numflag = 0;
     idx_t ncon = 1;
     idx_t nparts = procs;

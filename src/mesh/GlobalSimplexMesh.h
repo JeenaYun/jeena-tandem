@@ -110,7 +110,7 @@ public:
     /**
      * @brief Use ParMETIS to optimise mesh partitioning.
      */
-    void repartition();
+    void repartition(long faultPartitionElementWeight = 1);
 
     /**
      * @brief Partition elements by their hash value (SimplexHash).
@@ -147,6 +147,7 @@ private:
     }
 
     void doPartition(std::vector<idx_t> const& partition);
+    std::vector<idx_t> faultPartitionWeights(long faultWeight) const;
 
     template <std::size_t... Is>
     auto getAllLocalFaces(unsigned overlap, std::index_sequence<Is...>) const {

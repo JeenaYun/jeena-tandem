@@ -64,6 +64,7 @@ struct Config {
     std::optional<std::string> output;
     std::optional<std::string> mesh_file;
     std::optional<GenMeshConfig<DomainDimension>> generate_mesh;
+    long partitionFaultWeight;
 };
 
 template <class Scenario>
@@ -303,6 +304,12 @@ int main(int argc, char** argv) {
         .validator([](auto&& x) { return x >= 0; })
         .help("Run static in profile mode. The parameter controls the amount of repetitions.");
     schema.add_value("output", &Config::output).help("Output file name");
+
+    schema.add_value("partitionFaultWeight", &Config::partitionFaultWeight)
+        .validator([](auto&& x) { return x >= 1; })
+        .default_value(1)
+        .help("Partitioning weight assigned to elements adjacent to a fault.");
+
     schema.add_value("mesh_file", &Config::mesh_file)
         .converter(makePathRelativeToConfig)
         .validator(PathExists());
@@ -371,7 +378,13 @@ int main(int argc, char** argv) {
         PetscFinalize();
         return -1;
     }
-    globalMesh->repartition();
+    if (cfg->partitionFaultWeight > 1) {
+        if (rank == 0) {
+            std::cout << "PartitionFaultWeight: " << cfg->partitionFaultWeight << std::endl;
+        }
+    }
+    // globalMesh->repartition();
+    globalMesh->repartition(cfg->partitionFaultWeight);
     auto mesh = globalMesh->getLocalMesh(1);
 
     switch (cfg->type) {
