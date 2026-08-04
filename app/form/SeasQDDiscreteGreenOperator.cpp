@@ -43,6 +43,17 @@ SeasQDDiscreteGreenOperator::SeasQDDiscreteGreenOperator(
 
     checkpoint_every_nmins_ = gf_checkpoint_every_nmins;
 
+    // Controls whether the dense GF matrix / vector / facet-label binary files are read and written
+    // through PETSc's MPI-IO path. Default true preserves previous behavior. Setting
+    // -gf_use_mpiio false falls back to the serial binary path, which sidesteps the 32-bit MPI
+    // count/displacement overflow that corrupts dense GF matrices with M*N > 2^31 entries.
+    gf_use_mpiio_ = PETSC_TRUE;
+    CHKERRTHROW(PetscOptionsGetBool(NULL, NULL, "-gf_use_mpiio", &gf_use_mpiio_, NULL));
+    if (rank == 0) {
+        std::cout << "GF binary I/O: MPI-IO " << (gf_use_mpiio_ ? "enabled" : "disabled")
+                  << std::endl;
+    }
+
     if (prefix.has_value()) {
         std::string sprefix = prefix.value_or("");
         if (rank == 0) {
@@ -198,6 +209,10 @@ void SeasQDDiscreteGreenOperator::back_up_file(std::string file_to_backup) {
     }
 }
 
+void SeasQDDiscreteGreenOperator::set_viewer_mpiio(PetscViewer v) {
+    CHKERRTHROW(PetscViewerBinarySetUseMPIIO(v, gf_use_mpiio_));
+}
+
 void SeasQDDiscreteGreenOperator::write_discrete_greens_operator(
     LocalSimplexMesh<DomainDimension> const& mesh, PetscInt current_gf, PetscInt n_gf) {
     PetscViewer v;
@@ -210,7 +225,7 @@ void SeasQDDiscreteGreenOperator::write_discrete_greens_operator(
     std::string new_filename = gf_operator_filename_ + ".tmp";
     CHKERRTHROW(PetscViewerBinaryOpen(PetscObjectComm((PetscObject)G_), new_filename.c_str(),
                                       FILE_MODE_WRITE, &v));
-    CHKERRTHROW(PetscViewerBinarySetUseMPIIO(v, PETSC_TRUE));
+    set_viewer_mpiio(v);
     {
         PetscInt commsize_checkpoint = (PetscInt)commsize;
         CHKERRTHROW(PetscViewerBinaryWrite(v, &commsize_checkpoint, 1, PETSC_INT));
@@ -266,7 +281,7 @@ void SeasQDDiscreteGreenOperator ::write_facet_labels_IS(
     std::string new_filename = gf_facet_filename_ + ".tmp";
     CHKERRTHROW(PetscViewerBinaryOpen(PetscObjectComm((PetscObject)G_), new_filename.c_str(),
                                       FILE_MODE_WRITE, &v));
-    CHKERRTHROW(PetscViewerBinarySetUseMPIIO(v, PETSC_TRUE));
+    set_viewer_mpiio(v);
     CHKERRTHROW(ISView(is, v));
     CHKERRTHROW(PetscViewerDestroy(&v));
     back_up_file(gf_facet_filename_);
@@ -291,7 +306,7 @@ IS SeasQDDiscreteGreenOperator ::load_facet_labels_seq_IS(void) {
         CHKERRTHROW(PetscTime(&t0));
         CHKERRTHROW(
             PetscViewerBinaryOpen(PETSC_COMM_SELF, gf_facet_filename_.c_str(), FILE_MODE_READ, &v));
-        CHKERRTHROW(PetscViewerBinarySetUseMPIIO(v, PETSC_TRUE));
+        set_viewer_mpiio(v);
         CHKERRTHROW(ISLoad(is, v));
         CHKERRTHROW(PetscViewerDestroy(&v));
         CHKERRTHROW(PetscTime(&t1));
@@ -446,7 +461,7 @@ PetscInt SeasQDDiscreteGreenOperator::load_discrete_greens_operator(
     CHKERRTHROW(PetscTime(&t0));
     CHKERRTHROW(PetscViewerBinaryOpen(PetscObjectComm((PetscObject)G_),
                                       gf_operator_filename_.c_str(), FILE_MODE_READ, &v));
-    CHKERRTHROW(PetscViewerBinarySetUseMPIIO(v, PETSC_TRUE));
+    set_viewer_mpiio(v);
 
     CHKERRTHROW(PetscViewerBinaryRead(v, &commsize_checkpoint, 1, NULL, PETSC_INT));
     MPI_Comm_size(comm, &commsize);
@@ -595,8 +610,105 @@ void SeasQDDiscreteGreenOperator::get_discrete_greens_function(
         }
     }
 
+    /* NEW LINES START */
+    {
+        int rank;
+        MPI_Comm_rank(base::comm(), &rank);
+        auto const& fault_map = base::adapter().fault_map();
+        auto const& topo = base::domain().topo();
+        
+        for (std::size_t bndNo = 0; bndNo < fault_map.local_size(); ++bndNo) {
+            std::size_t fctNo = fault_map.fctNo(bndNo);
+            auto const& info = topo.info(fctNo);
+            
+            PetscSynchronizedPrintf(PetscObjectComm((PetscObject)G_), 
+                "ORIENTATION_CHECK: Facet GID %lu | up[0] GID %lu | up[1] GID %lu\n",
+                (unsigned long)mesh.facets().l2cg(fctNo),
+                (unsigned long)info.g_up[0],
+                (unsigned long)info.g_up[1]);
+        }
+        PetscSynchronizedFlush(PetscObjectComm((PetscObject)G_), PETSC_STDOUT);
+    }
+    /* NEW LINES END */
+
     // Assemble as many GFs as possible in the range [current_gf, n_gf)
     partial_assemble_discrete_greens_function(mesh, n_gfloaded, n_gf);
+
+    /* COMPARE HACK START */
+    // Debug: if -saved_gf_path is given, load <path>/gf_mat.bin into Gfromfile and report the
+    // max/min pointwise difference against the freshly assembled G_. Used to detect the dense GF
+    // serialization corruption (see GF_BUG_DIAGNOSIS.md). The read honors -gf_use_mpiio so the
+    // workaround can be tested end to end. Restored from origin/jyun/GF-debug-ver1.2.
+    {
+        PetscBool gf_found = PETSC_FALSE;
+        char load_path_prefix[PETSC_MAX_PATH_LEN];
+        CHKERRTHROW(PetscOptionsGetString(NULL, NULL, "-saved_gf_path", load_path_prefix,
+                                          PETSC_MAX_PATH_LEN - 1, &gf_found));
+        if (gf_found) {
+            PetscViewer v;
+            Mat Gfromfile;
+            GreensFunctionIndices ind(*this);
+            PetscInt M, N, commsize_checkpoint, current_gf, start_row, start_col;
+            char gf_fname[PETSC_MAX_PATH_LEN];
+            CHKERRTHROW(PetscSNPrintf(gf_fname, PETSC_MAX_PATH_LEN - 1, "%s/gf_mat.bin",
+                                      load_path_prefix));
+
+            CHKERRTHROW(MatCreateDense(PetscObjectComm((PetscObject)G_), ind.m, ind.n, PETSC_DECIDE,
+                                       PETSC_DECIDE, nullptr, &Gfromfile));
+            CHKERRTHROW(MatSetBlockSizes(Gfromfile, ind.m_bs, ind.n_bs));
+            CHKERRTHROW(MatGetSize(Gfromfile, &M, &N));
+
+            CHKERRTHROW(PetscViewerBinaryOpen(PetscObjectComm((PetscObject)G_), gf_fname,
+                                              FILE_MODE_READ, &v));
+            set_viewer_mpiio(v);
+            CHKERRTHROW(PetscViewerBinaryRead(v, &commsize_checkpoint, 1, NULL, PETSC_INT));
+            CHKERRTHROW(PetscViewerBinaryRead(v, &current_gf, 1, NULL, PETSC_INT));
+            CHKERRTHROW(MatLoad(Gfromfile, v));
+            CHKERRTHROW(PetscViewerDestroy(&v));
+
+            // Gfromfile <- G_file - G_
+            CHKERRTHROW(MatAXPY(Gfromfile, -1.0, G_, SAME_NONZERO_PATTERN));
+            {
+                PetscScalar* array;
+                PetscScalar amax = -1.0, amin = 1.0e32;
+                MatGetLocalSize(Gfromfile, &M, &N);
+                MatDenseGetArray(Gfromfile, &array);
+                for (PetscInt ii = 0; ii < M * N; ii++) {
+                    array[ii] = PetscAbsScalar(array[ii]);
+                    if (array[ii] > amax) { amax = array[ii]; }
+                    if (array[ii] < amin) { amin = array[ii]; }
+                }
+                MatDenseRestoreArray(Gfromfile, &array);
+                MPI_Allreduce(MPI_IN_PLACE, &amax, 1, MPIU_SCALAR, MPIU_MAX,
+                              PetscObjectComm((PetscObject)G_));
+                MPI_Allreduce(MPI_IN_PLACE, &amin, 1, MPIU_SCALAR, MPIU_MIN,
+                              PetscObjectComm((PetscObject)G_));
+
+                PetscPrintf(PetscObjectComm((PetscObject)G_), "[G - G_file]_max %1.15e\n", amax);
+                PetscPrintf(PetscObjectComm((PetscObject)G_), "[G - G_file]_min %1.15e\n", amin);
+
+                MatGetOwnershipRange(Gfromfile, &start_row, NULL);
+                MatGetOwnershipRangeColumn(Gfromfile, &start_col, NULL);
+                MatDenseGetArray(Gfromfile, &array);
+                for (PetscInt ii = 0; ii < M; ii++) {
+                    for (PetscInt jj = 0; jj < N; jj++) {
+                        PetscScalar val = array[ii + jj * M];
+                        if (val > 1.0e-6) {
+                            PetscSynchronizedPrintf(
+                                PetscObjectComm((PetscObject)G_),
+                                "DIFF row %ld, %ld | col %ld, %ld | diff %1.14e\n", start_row + ii,
+                                ii, start_col + jj, jj, val);
+                        }
+                    }
+                }
+                PetscSynchronizedFlush(PetscObjectComm((PetscObject)G_), PETSC_STDOUT);
+                MatDenseRestoreArray(Gfromfile, &array);
+            }
+
+            CHKERRTHROW(MatDestroy(&Gfromfile));
+        }
+    }
+    /* COMPARE HACK END */
 
     if (checkpoint_enabled_) {
         // Write out the operator whenever the fully assembled operator was not loaded from file
