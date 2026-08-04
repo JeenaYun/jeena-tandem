@@ -35,11 +35,11 @@ void RateAndStateBase::prepare(std::size_t faultNo, FacetInfo const& info,
         Tensor(fault_[faultNo].template get<Coords>().data()->data(), cl_->mapResultInfo(nbf));
     cl_->map(info.up[0], geoE_q[info.localNo[0]], coords);
 
-    // DEBUG: print nodal coordinates to verify basis orientation
-    PetscSynchronizedPrintf(PETSC_COMM_WORLD,
-                            "NODAL_COORD_CHECK: up[0] GID %lu Nodal Coords[0]: %f, %f, %f\n",
-                            (unsigned long)info.g_up[0], coords.data()[0], coords.data()[1],
-                            coords.data()[2]);
+    // // DEBUG: print nodal coordinates to verify basis orientation
+    // PetscSynchronizedPrintf(PETSC_COMM_WORLD,
+    //                         "NODAL_COORD_CHECK: up[0] GID %lu Nodal Coords[0]: %f, %f, %f\n",
+    //                         (unsigned long)info.g_up[0], coords.data()[0], coords.data()[1],
+    //                         coords.data()[2]);
 }
 
 void RateAndStateBase::end_preparation() { PetscSynchronizedFlush(PETSC_COMM_WORLD, PETSC_STDOUT); }

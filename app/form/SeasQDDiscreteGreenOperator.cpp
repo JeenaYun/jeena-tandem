@@ -610,26 +610,26 @@ void SeasQDDiscreteGreenOperator::get_discrete_greens_function(
         }
     }
 
-    /* NEW LINES START */
-    {
-        int rank;
-        MPI_Comm_rank(base::comm(), &rank);
-        auto const& fault_map = base::adapter().fault_map();
-        auto const& topo = base::domain().topo();
+    // /* NEW LINES START */
+    // {
+    //     int rank;
+    //     MPI_Comm_rank(base::comm(), &rank);
+    //     auto const& fault_map = base::adapter().fault_map();
+    //     auto const& topo = base::domain().topo();
         
-        for (std::size_t bndNo = 0; bndNo < fault_map.local_size(); ++bndNo) {
-            std::size_t fctNo = fault_map.fctNo(bndNo);
-            auto const& info = topo.info(fctNo);
+    //     for (std::size_t bndNo = 0; bndNo < fault_map.local_size(); ++bndNo) {
+    //         std::size_t fctNo = fault_map.fctNo(bndNo);
+    //         auto const& info = topo.info(fctNo);
             
-            PetscSynchronizedPrintf(PetscObjectComm((PetscObject)G_), 
-                "ORIENTATION_CHECK: Facet GID %lu | up[0] GID %lu | up[1] GID %lu\n",
-                (unsigned long)mesh.facets().l2cg(fctNo),
-                (unsigned long)info.g_up[0],
-                (unsigned long)info.g_up[1]);
-        }
-        PetscSynchronizedFlush(PetscObjectComm((PetscObject)G_), PETSC_STDOUT);
-    }
-    /* NEW LINES END */
+    //         PetscSynchronizedPrintf(PetscObjectComm((PetscObject)G_), 
+    //             "ORIENTATION_CHECK: Facet GID %lu | up[0] GID %lu | up[1] GID %lu\n",
+    //             (unsigned long)mesh.facets().l2cg(fctNo),
+    //             (unsigned long)info.g_up[0],
+    //             (unsigned long)info.g_up[1]);
+    //     }
+    //     PetscSynchronizedFlush(PetscObjectComm((PetscObject)G_), PETSC_STDOUT);
+    // }
+    // /* NEW LINES END */
 
     // Assemble as many GFs as possible in the range [current_gf, n_gf)
     partial_assemble_discrete_greens_function(mesh, n_gfloaded, n_gf);
