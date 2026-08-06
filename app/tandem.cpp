@@ -126,6 +126,11 @@ int main(int argc, char** argv) {
         PetscFinalize();
         return -1;
     }
+    if (cfg->partitionFaultWeight > 1) {
+        if (rank == 0) {
+            std::cout << "PartitionFaultWeight: " << cfg->partitionFaultWeight << std::endl;
+        }
+    }
     globalMesh->repartition(cfg->partitionFaultWeight);
     auto mesh = globalMesh->getLocalMesh(1);
 
